@@ -46,3 +46,18 @@ You will need a RISC-V "newlib" tool chain from
 https://github.com/riscv/riscv-gnu-toolchain, and qemu compiled for
 riscv64-softmmu.  Once they are installed, and in your shell
 search path, you can run "make qemu".
+
+OPERATING SYSTEM MODULES/FUNCTIONALITIES:
+1) PROCESS SYNCHROIZATION
+2)FILE SYSTEM
+3)BOOT MANAGEMENT
+4)SYSTEM CALL MANAGEMENT'
+5)COMMAND INTERPRETER/SHELL
+
+COMPUTER ARCHITECTURE MODULES/FUNCTIONALITIES:
+1)INSTRUCTION FETCHING
+2)INSTRUCTION DECODING
+3)DATA PATH
+4)CLOCK UNIT
+5)MEMORY INTERFACE 
+
