@@ -184,3 +184,8 @@ void            virtio_disk_intr(void);
 
 // number of elements in fixed-size array
 #define NELEM(x) (sizeof(x) / sizeof((x)[0]))
+
+// ifu.c
+void            ifu_init(void);
+uint32          ifu_fetch(uint64, uint32, uint64);
+void            ifu_print_stats(void);

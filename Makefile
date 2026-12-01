@@ -11,6 +11,7 @@ OBJS = \
   $K/spinlock.o \
   $K/string.o \
   $K/main.o \
+  $K/ifu.o \
   $K/vm.o \
   $K/proc.o \
   $K/swtch.o \
