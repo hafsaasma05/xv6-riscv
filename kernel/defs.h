@@ -189,3 +189,9 @@ void            virtio_disk_intr(void);
 void            ifu_init(void);
 uint32          ifu_fetch(uint64, uint32, uint64);
 void            ifu_print_stats(void);
+
+// sysmgmt.c
+void sysmgmt_init(void);
+int sysmgmt_pre_check(int syscall_num, int pid, uint64 arg_ptr, uint64 arg_len);
+void sysmgmt_record_result(int syscall_num, int pid, int status);
+void sysmgmt_dump_trace(void);
