@@ -1,153 +1,102 @@
 #include "types.h"
-#include "param.h"
 #include "riscv.h"
-#include "spinlock.h"
 #include "defs.h"
 #include "cpi.h"
 
-struct spinlock cpi_lock;
-struct cpi_stats stats;
+static int inst_count = 0;
+static int raw_count = 0;
+static int load_use_count = 0;
+static int stalls = 0;
+static int stages = 5;
+static int forwarding = 1;
 
-static int prev1_dest = -1, prev1_op = 0;
-static int prev2_dest = -1;
-
-void
-cpi_init(void)
-{
-  initlock(&cpi_lock, "cpi_lock");
-  stats.forwarding_enabled = 1;
-  stats.pipeline_stages = 5;
-  cpi_reset();
-  printf("cpi_analyzer: module initialized (5-stage, forwarding ON)\n");
-}
-
-void
-cpi_reset(void)
-{
-  acquire(&cpi_lock);
-  stats.total_inst = 0;
-  stats.total_cycles = 0;
-  stats.raw_stalls = 0;
-  stats.load_use_stalls = 0;
-  stats.branch_stalls = 0;
-  stats.alert_triggered = 0;
-  prev1_dest = -1;
-  prev1_op = 0;
-  prev2_dest = -1;
-  release(&cpi_lock);
-}
-
-void
-cpi_set_mode(int fwd, int stages)
-{
-  acquire(&cpi_lock);
-  stats.forwarding_enabled = (fwd != 0) ? 1 : 0;
-  stats.pipeline_stages = (stages == 7) ? 7 : 5;
-  printf("cpi_analyzer: mode switched -> forwarding=%d, stages=%d\n",
-         stats.forwarding_enabled, stats.pipeline_stages);
-  release(&cpi_lock);
-}
-
-void
-cpi_record_inst(int op, int dest, int src1, int src2)
-{
-  acquire(&cpi_lock);
-
-  stats.total_inst++;
-  stats.total_cycles += 1;
-
-  int has_dep1 = (prev1_dest > 0) && (prev1_dest == src1 || prev1_dest == src2);
-  int has_dep2 = (prev2_dest > 0) && (prev2_dest == src1 || prev2_dest == src2);
-
-  if (has_dep1) {
-    if (stats.forwarding_enabled) {
-      if (prev1_op == OP_LOAD) {
-        stats.load_use_stalls += 1;
-        stats.total_cycles += 1;
-      }
-    } else {
-      stats.raw_stalls += 2;
-      stats.total_cycles += 2;
-    }
-  } else if (has_dep2 && !stats.forwarding_enabled) {
-    stats.raw_stalls += 1;
-    stats.total_cycles += 1;
+static void copy_str(char *dst, const char *src, int n) {
+  int i = 0;
+  while (i < n - 1 && src[i] != '\0') {
+    dst[i] = src[i];
+    i++;
   }
+  dst[i] = '\0';
+}
 
-  if (op == OP_BRANCH) {
-    int b_stall = (stats.pipeline_stages == 7) ? 2 : 1;
-    stats.branch_stalls += b_stall;
-    stats.total_cycles += b_stall;
-  }
+void cpi_reset(void) {
+  inst_count = 0;
+  raw_count = 0;
+  load_use_count = 0;
+  stalls = 0;
+}
 
-  prev2_dest = prev1_dest;
-  prev1_dest = dest;
-  prev1_op = op;
+/* 3. Live Mode Switcher: 5-stage vs 7-stage & forwarding ON/OFF */
+void cpi_set_mode(int new_stages, int new_forwarding) {
+  stages = (new_stages == 7) ? 7 : 5;
+  forwarding = (new_forwarding != 0) ? 1 : 0;
+}
 
-  if (stats.total_inst >= 5) {
-    uint64 scaled_cpi = (stats.total_cycles * 100) / stats.total_inst;
-    if (scaled_cpi > 140 && stats.alert_triggered == 0) {
-      stats.alert_triggered = 1;
-      printf("[CPI ALERT] High CPI (%d.%d)! ",
-             (int)(scaled_cpi / 100), (int)(scaled_cpi % 100));
-      if (stats.load_use_stalls + stats.raw_stalls >= stats.branch_stalls)
-        printf("Bottleneck: Data/Memory Hazard Stalls\n");
-      else
-        printf("Bottleneck: Control/Branch Stalls\n");
+/* 1. Data Hazard Tracker: RAW dependencies & load-use stall cycles */
+void cpi_record_inst(int is_load, int raw_dep, int load_use_dep) {
+  inst_count++;
+  if (raw_dep) {
+    raw_count++;
+    if (!forwarding) {
+      stalls += 2;
     }
   }
-
-  release(&cpi_lock);
+  if (load_use_dep) {
+    load_use_count++;
+    stalls += forwarding ? 1 : 2;
+  }
+  if (stages == 7 && is_load && load_use_dep) {
+    stalls += 1;
+  }
 }
 
-void
-cpi_get_stats(struct cpi_stats *out)
-{
-  acquire(&cpi_lock);
-  *out = stats;
-  release(&cpi_lock);
+/* 2. CPI Alert System: flags CPI > 1.40 (140 in x100) & bottleneck */
+struct cpi_stats cpi_analyze(void) {
+  struct cpi_stats s;
+  int base_cycles = inst_count + (stages == 7 ? 2 : 1);
+  int total_cycles = base_cycles + stalls;
+
+  s.total_insts = inst_count;
+  s.raw_hazards = raw_count;
+  s.load_use_stalls = load_use_count;
+  s.pipeline_stages = stages;
+  s.forwarding_on = forwarding;
+  s.cpi_x100 = (inst_count > 0) ? ((total_cycles * 100) / inst_count) : 100;
+  s.alert_triggered = (s.cpi_x100 > 140) ? 1 : 0;
+
+  if (!s.alert_triggered) {
+    copy_str(s.bottleneck, "NONE (Normal CPI)", sizeof(s.bottleneck));
+  } else if (load_use_count >= raw_count) {
+    copy_str(s.bottleneck, "LOAD-USE STALLS", sizeof(s.bottleneck));
+  } else if (!forwarding) {
+    copy_str(s.bottleneck, "RAW WITHOUT FORWARDING", sizeof(s.bottleneck));
+  } else {
+    copy_str(s.bottleneck, "DEEP PIPELINE / RAW", sizeof(s.bottleneck));
+  }
+  return s;
 }
 
-void
-cpi_run_demo(void)
-{
-  struct cpi_stats st;
+void cpi_run_demo(void) {
+  struct cpi_stats r1, r2;
 
-  // TEST 1: 5-Stage Pipeline + Forwarding ON
   cpi_reset();
-  cpi_set_mode(1, 5);
-  cpi_record_inst(OP_ALU,    1, 2, 3);
-  cpi_record_inst(OP_ALU,    4, 1, 5);
-  cpi_record_inst(OP_LOAD,   6, 4, 0);
-  cpi_record_inst(OP_ALU,    7, 6, 2); // Load-Use hazard on R6
-  cpi_record_inst(OP_STORE,  0, 7, 1);
-  cpi_record_inst(OP_BRANCH, 0, 7, 0);
-  cpi_record_inst(OP_ALU,    8, 2, 3);
-  cpi_record_inst(OP_ALU,    9, 8, 1);
+  cpi_set_mode(5, 1);
+  cpi_record_inst(0, 0, 0);
+  cpi_record_inst(1, 1, 0);
+  cpi_record_inst(0, 1, 1);
+  cpi_record_inst(0, 0, 0);
+  r1 = cpi_analyze();
+  printf("[CPI Demo - 5-Stage FWD ON] Insts=%d RAW=%d LoadUse=%d CPI=%d.%d Alert=%d Bottleneck=%s\n",
+         r1.total_insts, r1.raw_hazards, r1.load_use_stalls,
+         r1.cpi_x100 / 100, r1.cpi_x100 % 100, r1.alert_triggered, r1.bottleneck);
 
-  cpi_get_stats(&st);
-  int cpi1 = (int)((st.total_cycles * 100) / st.total_inst);
-  printf("=== CPI ANALYZER: TEST 1 (5-Stage, Forwarding ON) ===\n");
-  printf("Inst: %d | Cycles: %d | RAW Stalls: %d | Load-Use: %d | Branch: %d | CPI: %d.%d\n",
-         (int)st.total_inst, (int)st.total_cycles, (int)st.raw_stalls,
-         (int)st.load_use_stalls, (int)st.branch_stalls, cpi1 / 100, cpi1 % 100);
-
-  // TEST 2: Live Mode Switcher -> 7-Stage Pipeline + Forwarding OFF
   cpi_reset();
-  cpi_set_mode(0, 7);
-  cpi_record_inst(OP_ALU,    1, 2, 3);
-  cpi_record_inst(OP_ALU,    4, 1, 5); // RAW hazard on R1
-  cpi_record_inst(OP_LOAD,   6, 4, 0); // RAW hazard on R4
-  cpi_record_inst(OP_ALU,    7, 6, 2); // RAW hazard on R6
-  cpi_record_inst(OP_STORE,  0, 7, 1);
-  cpi_record_inst(OP_BRANCH, 0, 7, 0);
-  cpi_record_inst(OP_ALU,    8, 2, 3);
-  cpi_record_inst(OP_ALU,    9, 8, 1); // RAW hazard on R8
-
-  cpi_get_stats(&st);
-  int cpi2 = (int)((st.total_cycles * 100) / st.total_inst);
-  printf("=== CPI ANALYZER: TEST 2 (7-Stage, Forwarding OFF) ===\n");
-  printf("Inst: %d | Cycles: %d | RAW Stalls: %d | Load-Use: %d | Branch: %d | CPI: %d.%d\n",
-         (int)st.total_inst, (int)st.total_cycles, (int)st.raw_stalls,
-         (int)st.load_use_stalls, (int)st.branch_stalls, cpi2 / 100, cpi2 % 100);
+  cpi_set_mode(7, 0);
+  cpi_record_inst(0, 1, 0);
+  cpi_record_inst(1, 1, 1);
+  cpi_record_inst(0, 1, 1);
+  r2 = cpi_analyze();
+  printf("[CPI Demo - 7-Stage FWD OFF] Insts=%d RAW=%d LoadUse=%d CPI=%d.%d Alert=%d Bottleneck=%s\n",
+         r2.total_insts, r2.raw_hazards, r2.load_use_stalls,
+         r2.cpi_x100 / 100, r2.cpi_x100 % 100, r2.alert_triggered, r2.bottleneck);
 }

@@ -1,26 +1,21 @@
-#ifndef CPI_H
-#define CPI_H
-
-#define OP_ALU    1
-#define OP_LOAD   2
-#define OP_STORE  3
-#define OP_BRANCH 4
+#ifndef CPI_ANALYZER_H
+#define CPI_ANALYZER_H
 
 struct cpi_stats {
-  uint64 total_inst;
-  uint64 total_cycles;
-  uint64 raw_stalls;
-  uint64 load_use_stalls;
-  uint64 branch_stalls;
-  int forwarding_enabled;
+  int total_insts;
+  int raw_hazards;
+  int load_use_stalls;
   int pipeline_stages;
+  int forwarding_on;
+  int cpi_x100;
   int alert_triggered;
+  char bottleneck[32];
 };
 
-void cpi_init(void);
-void cpi_record_inst(int op, int dest, int src1, int src2);
-void cpi_set_mode(int fwd, int stages);
 void cpi_reset(void);
-void cpi_get_stats(struct cpi_stats *out);
+void cpi_set_mode(int stages, int forwarding);
+void cpi_record_inst(int is_load, int raw_dep, int load_use_dep);
+struct cpi_stats cpi_analyze(void);
+void cpi_run_demo(void);
 
 #endif
